@@ -6,7 +6,7 @@ pipeline {
     }
     
     environment {
-        ECR_REPO = '285065163560.dkr.ecr.ap-south-1.amazonaws.com/novabank/account-service'
+        ECR_REPO = '285065163560.dkr.ecr.ap-south-1.amazonaws.com/novabank/account_service'
     }
 
     stages {
@@ -46,7 +46,7 @@ pipeline {
             parallel {
                 stage('Nexus Artifacts') {
                     steps {
-                        nexusArtifactUploader artifacts: [[artifactId: 'account-service', classifier: '', file: 'target/account-service-1.0.0.jar', type: 'jar']], credentialsId: 'novabankNexustoken', groupId: 'com.novabank', nexusUrl: '3.108.238.166:8081/', nexusVersion: 'nexus3', protocol: 'http', repository: 'novabank-account-service-repo', version: '1.0.0'
+                        nexusArtifactUploader artifacts: [[artifactId: 'account-service', classifier: '', file: 'target/account-service-1.0.0.jar', type: 'jar']], credentialsId: 'novabankNexustoken', groupId: 'com.novabank', nexusUrl: '13.206.82.181:8081/', nexusVersion: 'nexus3', protocol: 'http', repository: 'novabank-account-service-repo', version: '1.0.0'
                     }
                 }
                 stage('Docker') {
