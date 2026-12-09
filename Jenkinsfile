@@ -1,6 +1,8 @@
 pipeline {
   agent any
-
+  tools {
+    maven 'novabankmaven'
+}
   options {
     timestamps()
     disableConcurrentBuilds()
