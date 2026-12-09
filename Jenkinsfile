@@ -81,21 +81,18 @@ pipeline {
             }
         }
 
-        stage('Publish to Nexus') {
-            when {
-                expression { params.PUBLISH_NEXUS }
-            }
-            steps {
-                sh 'mvn -B -ntp deploy -DskipTests'
-            }
-        }
-
-        stage('Docker Build') {
-            steps {
-                sh '''
-                    docker build --pull \
-                      -t ${ECR_REGISTRY}/novabank/${ECR_REPOSITORY}:${TAG} .
-                '''
+        stage('Artifacts & Docker build') {
+            parallel {
+                stage('Nexus Artifacts') {
+                    steps {
+                        nexusArtifactUploader artifacts: [[artifactId: 'account-service', classifier: '', file: 'target/account-service-1.0.0.jar', type: 'jar']], credentialsId: 'novabankNexustoken', groupId: 'com.novabank', nexusUrl: '35.154.157.179:8081/', nexusVersion: 'nexus3', protocol: 'http', repository: 'novabank-account-service-repo', version: '1.0.0'
+                    }
+                }
+                stage('Docker') {
+                    steps {
+                        sh 'docker build --tag $ECR_REPO:$BUILD_NUMBER .'
+                    }
+                }
             }
         }
 
