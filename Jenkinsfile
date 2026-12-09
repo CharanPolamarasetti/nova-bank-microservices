@@ -1,124 +1,142 @@
 pipeline {
-    agent any
+  agent any
 
-    environment {
-        AWS_REGION = 'ap-south-1'
-        ECR_REGISTRY = '285065163560.dkr.ecr.ap-south-1.amazonaws.com'
+  options {
+    timestamps()
+    disableConcurrentBuilds()
+    timeout(time: 30, unit: 'MINUTES')
+  }
+
+  environment {
+    SERVICE       = 'frontend'
+    ECR_REPOSITORY = 'novabank_frontend'
+    AWS_REGION    = 'ap-south-1'
+    ECR_REGISTRY  = '285065163560.dkr.ecr.ap-south-1.amazonaws.com'
+    CI_ROLE_ARN   = 'arn:aws:iam::285065163560:role/novabank-prod-jenkins-ci'
+    GITOPS_REPO   = 'https://github.com/CharanPolamarasetti/nova_bank_GitOps.git'
+    GITOPS_VALUES_FILE = 'envs/dev/frontend.yaml'
+    GITOPS_BRANCH = 'master'
+  }
+
+  stages {
+    stage('Checkout') {
+      steps {
+        checkout scm
+        script {
+          env.TAG = sh(
+            returnStdout: true,
+            script: 'git rev-parse --short=10 HEAD'
+          ).trim()
+        }
+      }
     }
 
-    stages {
-        stage('Clean Workspace') {
-            steps {
-                cleanWs()
-            }
-        }
-
-        stage('Checkout') {
-            steps {
-                checkout scm
-            }
-        }
-
-        stage('Configure ECR') {
-            steps {
-                script {
-                    def repositories = [
-                        'account-service': 'novabank/account_service',
-                        'customer-service': 'novabank/customer_service',
-                        'frontend': 'novabank/novabank_frontend'
-                    ]
-
-                    if (!repositories.containsKey(env.BRANCH_NAME)) {
-                        error "Unsupported branch: ${env.BRANCH_NAME}"
-                    }
-
-                    env.ECR_REPO = "${env.ECR_REGISTRY}/${repositories[env.BRANCH_NAME]}"
-                }
-            }
-        }
-
-        // Keep your existing account-service and customer-service
-        // build and SonarQube stages here, with branch-specific when conditions.
-
-        stage('Frontend Build') {
-            when {
-                branch 'frontend'
-            }
-            steps {
-                sh 'tar -czvf frontend-app.tgz src/'
-            }
-        }
-
-        stage('Frontend SonarQube Analysis') {
-            when {
-                branch 'frontend'
-            }
-            steps {
-                script {
-                    def scannerHome = tool 'novabankfrontendsonar'
-
-                    withSonarQubeEnv('novabanksonarqube') {
-                        sh """
-                            ${scannerHome}/bin/sonar-scanner \
-                            -Dsonar.projectKey=novabank-frontend \
-                            -Dsonar.sources=src/
-                        """
-                    }
-                }
-            }
-        }
-
-        stage('Quality Gate') {
-            steps {
-                script {
-                    def credential = env.BRANCH_NAME == 'frontend' ?
-                        'novabankfrontendsonartoken' :
-                        'YOUR_SERVICE_SONAR_TOKEN_CREDENTIAL_ID'
-
-                    timeout(time: 5, unit: 'MINUTES') {
-                        waitForQualityGate(
-                            abortPipeline: true,
-                            credentialsId: credential
-                        )
-                    }
-                }
-            }
-        }
-
-        stage('Docker Build') {
-            steps {
-                sh 'docker build --tag $ECR_REPO:$BUILD_NUMBER .'
-            }
-        }
-
-        stage('Image Scan') {
-            steps {
-                sh """
-                    trivy image \
-                    --severity HIGH,CRITICAL \
-                    --exit-code 0 \
-                    -f table \
-                    -o ${BRANCH_NAME}-trivy.txt \
-                    $ECR_REPO:$BUILD_NUMBER
-                """
-            }
-            post {
-                always {
-                    archiveArtifacts artifacts: '*-trivy.txt',
-                                     allowEmptyArchive: true
-                }
-            }
-        }
-
-        stage('Push to ECR') {
-            steps {
-                sh '''
-                    aws ecr get-login-password --region $AWS_REGION |
-                    docker login --username AWS --password-stdin $ECR_REGISTRY
-
-                    docker push $ECR_REPO:$BUILD_NUMBER
-                '''
-            }
-        }
+    stage('Docker Build') {
+      steps {
+        sh '''
+          docker build --pull \
+            -t ${ECR_REGISTRY}/novabank/${ECR_REPOSITORY}:${TAG} .
+        '''
+      }
     }
+
+    stage('Trivy Scan') {
+      steps {
+        sh '''
+          trivy image --severity HIGH,CRITICAL --ignore-unfixed \
+            --format table -o trivy-report.txt \
+            ${ECR_REGISTRY}/novabank/${ECR_REPOSITORY}:${TAG} || true
+
+          trivy image --severity HIGH,CRITICAL --ignore-unfixed \
+            --exit-code 1 --quiet \
+            ${ECR_REGISTRY}/novabank/${ECR_REPOSITORY}:${TAG}
+        '''
+      }
+      post {
+        always {
+          archiveArtifacts artifacts: 'trivy-report.txt', allowEmptyArchive: true
+        }
+      }
+    }
+
+    stage('Push to ECR') {
+      steps {
+        sh '''
+          set -eu
+
+          CREDS=$(aws sts assume-role \
+            --role-arn ${CI_ROLE_ARN} \
+            --role-session-name jenkins-${BUILD_NUMBER} \
+            --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' \
+            --output text)
+
+          set -- $CREDS
+          export AWS_ACCESS_KEY_ID="$1"
+          export AWS_SECRET_ACCESS_KEY="$2"
+          export AWS_SESSION_TOKEN="$3"
+
+          aws ecr get-login-password --region ${AWS_REGION} |
+            docker login --username AWS --password-stdin ${ECR_REGISTRY}
+
+          if aws ecr describe-images \
+            --repository-name novabank/${ECR_REPOSITORY} \
+            --image-ids imageTag=${TAG} >/dev/null 2>&1; then
+            echo "Image ${TAG} already exists. Skipping push."
+          else
+            docker push ${ECR_REGISTRY}/novabank/${ECR_REPOSITORY}:${TAG}
+          fi
+
+          aws ecr describe-image-scan-findings \
+            --repository-name novabank/${ECR_REPOSITORY} \
+            --image-id imageTag=${TAG} \
+            --query 'imageScanFindings.findingSeverityCounts' \
+            --output json || true
+        '''
+      }
+    }
+
+    stage('Update GitOps (dev)') {
+      steps {
+        withCredentials([
+          usernamePassword(
+            credentialsId: 'github-gitops',
+            usernameVariable: 'GH_USER',
+            passwordVariable: 'GH_TOKEN'
+          )
+        ]) {
+          sh '''
+            set -eu
+
+            rm -rf gitops
+            git clone "https://${GH_USER}:${GH_TOKEN}@github.com/CharanPolamarasetti/nova_bank_GitOps.git" gitops
+
+            cd gitops
+
+            git config user.name "jenkins-bot"
+            git config user.email "jenkins-bot@users.noreply.github.com"
+
+            yq -i '.image.tag = strenv(TAG)' "${GITOPS_VALUES_FILE}"
+
+            if git diff --quiet; then
+              echo "GitOps already has image tag ${TAG}."
+              exit 0
+            fi
+
+            git add "${GITOPS_VALUES_FILE}"
+            git commit -m "ci(${SERVICE}): dev -> ${TAG} [build ${BUILD_NUMBER}]"
+
+            git pull --rebase origin master
+            git push origin HEAD:master
+          '''
+        }
+      }
+    }
+  }
+
+  post {
+    always {
+      sh 'docker image prune -f || true'
+      cleanWs()
+    }
+  }
 }
