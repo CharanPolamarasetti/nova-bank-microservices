@@ -1,6 +1,6 @@
 pipeline {
   agent any
-  
+
   options {
     timestamps()
     disableConcurrentBuilds()
@@ -8,14 +8,14 @@ pipeline {
   }
 
   environment {
-    SERVICE       = 'frontend'
-    ECR_REPOSITORY = 'novabank_frontend'
-    AWS_REGION    = 'ap-south-1'
-    ECR_REGISTRY  = '285065163560.dkr.ecr.ap-south-1.amazonaws.com'
-    CI_ROLE_ARN   = 'arn:aws:iam::285065163560:role/novabank-prod-jenkins-ci'
-    GITOPS_REPO   = 'https://github.com/CharanPolamarasetti/nova_bank_GitOps.git'
+    SERVICE            = 'frontend'
+    ECR_REPOSITORY     = 'novabank_frontend'
+    AWS_REGION         = 'ap-south-1'
+    ECR_REGISTRY       = '285065163560.dkr.ecr.ap-south-1.amazonaws.com'
+    CI_ROLE_ARN        = 'arn:aws:iam::285065163560:role/novabank-prod-jenkins-ci'
+    GITOPS_REPO        = 'https://github.com/CharanPolamarasetti/nova_bank_GitOps.git'
     GITOPS_VALUES_FILE = 'envs/dev/frontend.yaml'
-    GITOPS_BRANCH = 'master'
+    GITOPS_BRANCH      = 'master'
   }
 
   stages {
@@ -27,6 +27,32 @@ pipeline {
             returnStdout: true,
             script: 'git rev-parse --short=10 HEAD'
           ).trim()
+        }
+      }
+    }
+
+    stage('CQA') {
+      steps {
+        script {
+          def scannerHome = tool 'novabankfrontendsonar'
+          withSonarQubeEnv('novabanksonarqube') {
+            sh """
+              ${scannerHome}/bin/sonar-scanner \
+                -Dsonar.projectKey=novabank-frontend \
+                -Dsonar.sources=src/
+            """
+          }
+        }
+      }
+    }
+
+    stage('QualityGates') {
+      steps {
+        timeout(time: 10, unit: 'MINUTES') {
+          waitForQualityGate(
+            abortPipeline: true,
+            credentialsId: 'novabankfrontendsonartoken'
+          )
         }
       }
     }
