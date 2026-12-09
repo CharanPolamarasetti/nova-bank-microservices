@@ -108,7 +108,7 @@ pipeline {
             set -eu
 
             rm -rf gitops
-            git clone "https://${GH_USER}:${GH_TOKEN}@github.com/CharanPolamarasetti/nova_bank_GitOps.git" gitops
+            git clone --branch master "https://${GH_USER}:${GH_TOKEN}@github.com/CharanPolamarasetti/nova_bank_GitOps.git" gitops
 
             cd gitops
 
