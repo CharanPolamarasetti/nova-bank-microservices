@@ -90,7 +90,7 @@ pipeline {
                 }
                 stage('Docker') {
                     steps {
-                        sh 'docker build --tag $ECR_REPO:$BUILD_NUMBER .'
+                        sh 'docker build --pull -t ${ECR_REGISTRY}/novabank/${ECR_REPOSITORY}:${TAG} .'
                     }
                 }
             }
