@@ -1,0 +1,6 @@
+# Default fallback owners for the repository
+*       @org/platform-leads
+
+# Production Jenkinsfile and Dockerfile
+/Dockerfile   @org/Docker-platform-team @org/Dev-team
+/Jenkinsfile                   @org/Jenkins-platform-team
